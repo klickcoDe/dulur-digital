@@ -31,11 +31,6 @@ Dulur Digital adalah mitra digital Anda — *dulur* teknis yang dampingi dari id
 2. Dapatkan estimasi harga & waktu.
 3. Kami bangun, Anda review, website tayang.
 
-## Kontak
-
-- **WhatsApp:** 0821-1812-5430
-- **Lokasi:** Kuningan, Jawa Barat, Indonesia
-- **CEO / Founder:** Dwiki Kurniawan
 
 ---
 
