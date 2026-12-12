@@ -1,0 +1,111 @@
+stages:
+  - lint
+  - test
+  - security
+  - build
+  - deploy
+
+default:
+  image: node:22-alpine
+  cache:
+    key:
+      files:
+        - package-lock.json
+    paths:
+      - .npm/
+      - node_modules/
+    policy: pull-push
+  before_script:
+    - node -v && npm -v
+    - npm ci --cache .npm --prefer-offline
+
+# --- lint / typecheck ---
+lint:typecheck:
+  stage: lint
+  script:
+    - npm run typecheck
+  interruptible: true
+
+# --- test ---
+test:unit:
+  stage: test
+  script:
+    - npm test
+  interruptible: true
+  needs: []
+
+# --- security scan ---
+security:gitleaks:
+  stage: security
+  image:
+    name: zricethezav/gitleaks:latest
+    entrypoint: [""]
+  before_script: []
+  script:
+    - gitleaks detect --source . --no-git --verbose --redact
+  allow_failure: false
+  needs: []
+
+security:trivy:
+  stage: security
+  image:
+    name: aquasec/trivy:latest
+    entrypoint: [""]
+  before_script: []
+  script:
+    - trivy fs --exit-code 1 --severity HIGH,CRITICAL --scanners vuln,secret,config --ignore-unfixed .
+  allow_failure: true
+  needs: []
+
+# --- build image + push registry ---
+build:image:
+  stage: build
+  image: docker:27
+  services:
+    - docker:27-dind
+  variables:
+    DOCKER_DRIVER: overlay2
+    DOCKER_TLS_CERTDIR: "/certs"
+    IMAGE_TAG: $CI_REGISTRY_IMAGE:$CI_COMMIT_SHORT_SHA
+    IMAGE_LATEST: $CI_REGISTRY_IMAGE:latest
+  before_script:
+    - echo "$CI_REGISTRY_PASSWORD" | docker login -u "$CI_REGISTRY_USER" --password-stdin $CI_REGISTRY
+  script:
+    - docker build -t $IMAGE_TAG -t $IMAGE_LATEST .
+    - docker push $IMAGE_TAG
+    - docker push $IMAGE_LATEST
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+    - if: $CI_COMMIT_TAG
+  needs:
+    - lint:typecheck
+    - test:unit
+    - security:gitleaks
+
+# --- deploy (manual, contoh VPS via SSH) ---
+deploy:production:
+  stage: deploy
+  image: alpine:3.20
+  before_script:
+    - apk add --no-cache openssh-client
+    - eval $(ssh-agent -s)
+    - echo "$SSH_PRIVATE_KEY" | tr -d '\r' | ssh-add -
+    - mkdir -p ~/.ssh && chmod 700 ~/.ssh
+    - ssh-keyscan -H "$SSH_HOST" >> ~/.ssh/known_hosts
+  script:
+    - |
+      ssh $SSH_USER@$SSH_HOST <<EOF
+        cd $DEPLOY_PATH
+        echo "$CI_REGISTRY_PASSWORD" | docker login -u "$CI_REGISTRY_USER" --password-stdin $CI_REGISTRY
+        docker pull $CI_REGISTRY_IMAGE:latest
+        docker compose up -d --remove-orphans
+        docker image prune -f
+      EOF
+  environment:
+    name: production
+    url: $PUBLIC_BASE_URL
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+      when: manual
+  needs:
+    - build:image
